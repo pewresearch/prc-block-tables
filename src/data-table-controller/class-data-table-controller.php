@@ -346,41 +346,22 @@ class Data_Table_Controller {
 	}
 
 	/**
-	 * Resolve the data-table-builder Realtime Database URL for the current environment.
+	 * HTTP options for data-table-builder reads.
 	 *
-	 * Table datasets (e.g. migrations) live on the data-table-builder RTDB, not
-	 * the default auth database that `\PRC\Platform\Firebase::$db` uses.
-	 *
-	 * @return string|\WP_Error Database URL or error.
+	 * Frontend renders read a whole table path, so neither timeout is bounded
+	 * (`0` removes the registry's 3 s / 1 s defaults).
 	 */
-	private function resolve_data_table_builder_database_uri() {
-		$environment   = \wp_get_environment_type();
-		$is_production = 'production' === $environment;
-
-		if ( $is_production ) {
-			if ( ! defined( 'PRC_PLATFORM_FIREBASE_DATA_TABLE_BUILDER_DB' ) ) {
-				return new \WP_Error(
-					'firebase_unavailable',
-					__( 'Data-table-builder Firebase database URL is not configured.', 'data-table-controller' ),
-					array( 'status' => 503 )
-				);
-			}
-			return (string) \PRC_PLATFORM_FIREBASE_DATA_TABLE_BUILDER_DB;
-		}
-
-		if ( ! defined( 'PRC_PLATFORM_FIREBASE_DATA_TABLE_BUILDER_DB__DEV' ) ) {
-			return new \WP_Error(
-				'firebase_unavailable',
-				__( 'Data-table-builder Firebase database URL is not configured.', 'data-table-controller' ),
-				array( 'status' => 503 )
-			);
-		}
-
-		return (string) \PRC_PLATFORM_FIREBASE_DATA_TABLE_BUILDER_DB__DEV;
-	}
+	private const FIREBASE_HTTP_OPTIONS = array(
+		'timeout'         => 0,
+		'connect_timeout' => 0,
+	);
 
 	/**
 	 * Fetch a value from the data-table-builder Firebase Realtime Database via the platform SDK.
+	 *
+	 * Table datasets (e.g. migrations) live at the root of the
+	 * `data-table-builder` RTDB, not the default database that
+	 * `\PRC\Platform\Firebase::$db` uses, and are not scoped by site id.
 	 *
 	 * @param string $path Database path relative to the data-table-builder RTDB root.
 	 * @return mixed|\WP_Error Raw value or error.
@@ -394,14 +375,11 @@ class Data_Table_Controller {
 			);
 		}
 
-		$database_uri = $this->resolve_data_table_builder_database_uri();
-		if ( is_wp_error( $database_uri ) ) {
-			return $database_uri;
-		}
-
 		try {
 			$firebase = new \PRC\Platform\Firebase();
-			if ( ! $firebase->instance ) {
+			$db       = $firebase->get_database( \PRC\Platform\Firebase\Database_Registry::DATA_TABLE_BUILDER, self::FIREBASE_HTTP_OPTIONS );
+
+			if ( null === $db ) {
 				return new \WP_Error(
 					'firebase_unavailable',
 					__( 'Firebase database could not be initialized.', 'data-table-controller' ),
@@ -409,8 +387,20 @@ class Data_Table_Controller {
 				);
 			}
 
-			// Point at the data-table-builder RTDB (not the default auth DB).
-			$db = $firebase->instance->withDatabaseUri( $database_uri )->createDatabase();
+			if ( is_wp_error( $db ) ) {
+				if ( 'firebase_database_unconfigured' === $db->get_error_code() ) {
+					return new \WP_Error(
+						'firebase_unavailable',
+						__( 'Data-table-builder Firebase database URL is not configured.', 'data-table-controller' ),
+						array( 'status' => 503 )
+					);
+				}
+				return new \WP_Error(
+					'firebase_error',
+					$db->get_error_message(),
+					array( 'status' => 500 )
+				);
+			}
 
 			return $db->getReference( $path )->getValue();
 		} catch ( \Throwable $e ) {
